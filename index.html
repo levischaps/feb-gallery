@@ -475,9 +475,14 @@ document.addEventListener('keydown', function (e) { if (el.hidden) return; if (e
 return { init: init, open: open, close: close };
 })();
 var Upload = (function () {
-var queue = [], busy = false, done = 0, total = 0, folderId = store('gal_folder') || '';
+var queue = [], done = 0, total = 0, folderId = store('gal_folder') || '';
+var folderP = null;
 function ensureFolder() {
 if (folderId) return Promise.resolve(folderId);
+if (folderP) return folderP;                      // several uploads at once must not each make a folder
+folderP = findOrMake(); folderP.catch(function () { folderP = null; }); return folderP;
+}
+function findOrMake() {
 var page = 0;
 function look() {
 page++;
@@ -514,7 +519,7 @@ setTimeout(function () { fin(null); }, 15000);
 }
 function thumbs(file) {
 if (isVideo(file)) return videoFrame(file);
-return createImageBitmap(file, { imageOrientation: 'from-image' }).catch(function () { return createImageBitmap(file); }).then(three).catch(function () { return null; });
+return createImageBitmap(file, { imageOrientation: 'from-image', resizeWidth: 1200, resizeQuality: 'medium' }).catch(function () { return createImageBitmap(file); }).then(three).catch(function () { return null; });
 }
 function exifDate(v, n) {
 for (var o = 0; o + 14 < n; o++) {
@@ -586,12 +591,12 @@ if (sp.end() !== fullMd5) throw new Error('FEB\u2019s copy doesn\u2019t match');
 });
 }
 function one(file, rec, prog) {
-var P, hash, full, when, th, big = file.size > BIG;
+var P, hash, full, when, th, big = file.size > BIG, t0 = Date.now(), t1, t2;
 return ensureFolder().then(function (p) {
 P = p;
 return Promise.all([md5(file, function (f) { prog(0.15 * f); }), takenAt(file), thumbs(file), file.slice(0, 64).arrayBuffer(), big ? sampledHash(file) : null]);
 }).then(function (r) {
-full = r[0]; hash = big ? r[4] : full; when = r[1] || file.lastModified || Date.now(); th = r[2] || {}; rec.kind = kindOf(r[3]); rec.taken = when;
+t1 = Date.now(); full = r[0]; hash = big ? r[4] : full; when = r[1] || file.lastModified || Date.now(); th = r[2] || {}; rec.kind = kindOf(r[3]); rec.taken = when;
 if (th.dur) { rec.dur = th.dur; delete th.dur; }
 var o = { name: file.name || ('IMG_' + Date.now()), size: file.size, hash: hash, path: '', last_time: when };
 for (var k in th) o[k] = th[k];
@@ -621,8 +626,8 @@ return chunks.reduce(function (pr, ch) { return pr.then(function () { return chu
 if (!fid) return findFid(file.name, file.size);
 return fid;
 }).then(function (fid) {
-rec.fid = String(fid); prog(0.92);
-return verify(fid, file, full, function (f) { prog(0.92 + 0.08 * f); }).then(function (how) { rec.ok = how; });
+rec.fid = String(fid); prog(0.92); t2 = Date.now();
+return verify(fid, file, full, function (f) { prog(0.92 + 0.08 * f); }).then(function (how) { rec.ok = how; rec.ms = [t1 - t0, t2 - t1, Date.now() - t2]; });
 });
 }
 function findFid(name, size) {
@@ -635,26 +640,32 @@ if (!id) throw new Error('can\u2019t find it in FEB to check it'); return id;
 var batches = []; try { batches = JSON.parse(store('gal_batches') || '[]'); } catch (e) {}
 function saveBatches() { store('gal_batches', JSON.stringify(batches.slice(-60))); }
 var cur = null;
-function pump() {
-if (busy) return; var f = queue.shift();
-if (!f) {
-$('upbar').hidden = true;
-if (cur) { var b = cur; cur = null; total = done = 0; saveBatches(); showBatch(b); setTimeout(refresh, 2500); }
-return;
+var running = 0, PAR = 3, parts = [];
+function showProg() {
+var sum = 0; parts.forEach(function (x) { sum += x; });
+$('upfill').style.width = (100 * Math.min(1, (done + sum) / Math.max(1, total))) + '%';
+$('uptext').textContent = 'Backing up ' + Math.min(total, done + running) + ' of ' + total;
 }
-busy = true; $('upbar').hidden = false;
-var rec = { name: f.name, size: f.size, type: f.type };
+function pump() {
+while (running < PAR && queue.length) start1(queue.shift());
+if (!running && !queue.length) {
+$('upbar').hidden = true; $('uptext').hidden = true;
+if (cur) { var b = cur; cur = null; total = done = 0; saveBatches(); showBatch(b); setTimeout(refresh, 2500); }
+}
+}
+function start1(f) {
+running++; $('upbar').hidden = false; $('uptext').hidden = false;
+var rec = { name: f.name, size: f.size, type: f.type }, slot = parts.length; parts.push(0);
 cur.items.push(rec); saveBatches();
-var base = done / total;
-var prog = function (x) { $('upfill').style.width = (100 * (base + x / total)) + '%'; $('uptext').textContent = 'Backing up ' + (done + 1) + ' of ' + total; };
-prog(0); $('uptext').hidden = false;
+var prog = function (x) { parts[slot] = x; showProg(); };
+prog(0);
 one(f, rec, prog).catch(function (e) { if (/match|different/.test(e.message)) throw e; return new Promise(function (r) { setTimeout(r, 3000); }).then(function () { return one(f, rec, prog); }); })
 .then(function () { delete rec.err; }, function (e) { rec.err = e.message || 'failed'; })
-.then(function () { done++; busy = false; saveBatches(); pump(); });
+.then(function () { parts[slot] = 0; done++; running--; saveBatches(); showProg(); pump(); });
 }
 function add(files) {
 files = Array.from(files || []); if (!files.length) return;
-if (!cur) { cur = { at: Date.now(), items: [] }; batches.push(cur); }
+if (!cur) { cur = { at: Date.now(), items: [] }; batches.push(cur); parts = []; }
 total += files.length; queue = queue.concat(files); pump();
 }
 function fmtSize(n) { return n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB'; }
@@ -668,7 +679,7 @@ if (ok.length) h += '<p class="snote">' + (bad.length ? 'The checked ones below 
 if (bad.length) h += '<p class="snote warn">Don\u2019t delete the ones marked \u2715 \u2013 they aren\u2019t safely in FEB. Add them again to retry.</p>';
 h += '<p class="skinds">' + Object.keys(kinds).map(function (k) { return kinds[k] + ' ' + k; }).join(' \u00b7 ') + '</p><div class="slist">';
 b.items.forEach(function (r) {
-h += '<div class="srow"><span class="sicon ' + (r.ok ? 'ok' : 'bad') + '">' + (r.ok ? '\u2713' : '\u2715') + '</span><span class="sname">' + esc(r.name || 'photo') + '<small>' + (r.taken ? fmtDay(r.taken) + ' \u00b7 ' : '') + fmtSize(r.size) + (r.kind ? ' \u00b7 ' + r.kind : '') + (r.err ? ' \u00b7 ' + esc(r.err) : '') + '</small></span></div>';
+h += '<div class="srow"><span class="sicon ' + (r.ok ? 'ok' : 'bad') + '">' + (r.ok ? '\u2713' : '\u2715') + '</span><span class="sname">' + esc(r.name || 'photo') + '<small>' + (r.taken ? fmtDay(r.taken) + ' \u00b7 ' : '') + fmtSize(r.size) + (r.kind ? ' \u00b7 ' + r.kind : '') + (r.err ? ' \u00b7 ' + esc(r.err) : '') + (r.ms ? ' \u00b7 ' + r.ms.map(function (m) { return (m / 1000).toFixed(1); }).join('/') + 's' : '') + '</small></span></div>';
 });
 h += '</div>';
 $('sheetBody').innerHTML = h; $('sheet').hidden = false;
