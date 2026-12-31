@@ -142,7 +142,7 @@ var token = store('gal_token') || '';
 function fetchT(url, opts, ms) {
 var ac = window.AbortController ? new AbortController() : null, t;
 opts = Object.assign({}, opts || {}); if (ac) opts.signal = ac.signal;
-return Promise.race([fetch(url, opts), new Promise(function (_, rej) { t = setTimeout(function () { if (ac) ac.abort(); rej(new Error('timed out')); }, ms || 45000); })])
+return Promise.race([fetch(url, opts).catch(function (e) { throw new Error(e && e.name === 'AbortError' ? 'timed out' : 'network error'); }), new Promise(function (_, rej) { t = setTimeout(function () { if (ac) ac.abort(); rej(new Error('timed out')); }, ms || 45000); })])
 .then(function (r) { clearTimeout(t); return r; }, function (e) { clearTimeout(t); throw e; });
 }
 function feb(path, opts) {
@@ -170,6 +170,14 @@ fetch(RELAY + '/pair/' + id).then(function (r) { return r.json(); }).then(functi
 if (j && j.token) { clearInterval(pairTimer); token = j.token; store('gal_token', token); store('gal_pair', null); $('signin').hidden = true; start(); }
 }).catch(function () {});
 }, 2000);
+}
+function febRetry(path, opts, tries, ms) {
+opts = Object.assign({}, opts, { ms: ms });
+return feb(path, opts).catch(function (e) {
+if (tries <= 1 || !/timed out|network/.test(e.message)) throw e;
+var o2 = Object.assign({}, opts); if (opts.make) o2.body = opts.make();
+return febRetry(path, o2, tries - 1, ms);
+});
 }
 function signOut() { token = ''; store('gal_token', null); showSignIn(); }
 var photos = [];          // {id, big, thumb, t (seconds), up}
@@ -583,7 +591,7 @@ return Promise.all(st.map(function (s) { return blob.slice(s, s + 4096).arrayBuf
 var BIG = 52428800;
 function form(o) { var f = new FormData(); for (var k in o) { if (o[k] instanceof Blob) f.append(k, o[k], k + '.jpg'); else f.append(k, o[k]); } return f; }
 function verify(fid, file, fullMd5, onProg) {
-return feb('console/file_download?fids=' + encodeURIComponent(JSON.stringify([+fid])) + '&share=').then(function (j) {
+return febRetry('console/file_download?fids=' + encodeURIComponent(JSON.stringify([+fid])) + '&share=', {}, 4, 10000).then(function (j) {
 var d = j.data && j.data[0]; if (!d || !d.download_url) throw new Error('FEB didn\u2019t give the file back');
 if (+d.file_size && +d.file_size !== file.size) throw new Error('size is different in FEB');
 return fetchT(d.download_url, {}, 30000).then(function (r) {
@@ -611,7 +619,7 @@ t1 = Date.now(); full = r[0]; hash = big ? r[4] : full; when = r[1] || file.last
 if (th.dur) { rec.dur = th.dur; delete th.dur; }
 var o = { name: file.name || ('IMG_' + Date.now()), size: file.size, hash: hash, path: '', last_time: when };
 for (var k in th) o[k] = th[k];
-return feb('console/file_upload?parent_id=' + P + '&from_uid=&fid=', { method: 'POST', body: form(o) });
+return febRetry('console/file_upload?parent_id=' + P + '&from_uid=&fid=', { method: 'POST', body: form(o), make: function () { return form(o); } }, 6, 8000);
 }).then(function (r1) {
 if (r1.msg === 'file add success') return r1.data && r1.data.fid;          // FEB already had this exact file
 if (r1.code !== 1 || !r1.data) throw new Error(r1.msg || 'upload refused');
@@ -619,7 +627,8 @@ var d = r1.data, chunks = (d.not_upload || []).slice(), fid = null, total = chun
 function chunk(ch) {
 var part = file.slice(ch * d.chunk_size, Math.min(file.size, (ch + 1) * d.chunk_size));
 return (big ? sampledHash(part) : part.arrayBuffer().then(md5buf)).then(function (ch5) {
-return feb('console/file_upload_chunk2?chunk=' + ch, { method: 'POST', body: form({ chunk_data: d.chunk_data, file_name: file.name, file_size: file.size, file_hash: hash, chunk_hash: ch5, chunk_size2: part.size }) });
+var c2 = { chunk_data: d.chunk_data, file_name: file.name, file_size: file.size, file_hash: hash, chunk_hash: ch5, chunk_size2: part.size };
+return febRetry('console/file_upload_chunk2?chunk=' + ch, { method: 'POST', body: form(c2), make: function () { return form(c2); } }, 5, 8000);
 }).then(function (r2) {
 if (!r2.api_chunk) throw new Error(r2.msg || 'upload refused');
 return fetchT(r2.api_chunk, { method: 'POST', body: form({ data: r2.api_data, appid: 27, file: part }) }, 120000).then(function (x) { return x.json(); }).then(function (r3) {
