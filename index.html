@@ -170,7 +170,7 @@ return { items: out, lastDate: last };
 }
 function sortPhotos() { photos.sort(function (a, b) { return (b.t - a.t) || (+b.id - +a.id); }); byId = {}; photos.forEach(function (p, i) { p.i = i; byId[p.id] = p; }); }
 function loadCache() { try { var c = JSON.parse(store(CACHE) || 'null'); if (c && c.p) { photos = c.p; sortPhotos(); } } catch (e) {} }
-function saveCache() { try { store(CACHE, JSON.stringify({ p: photos.map(function (p) { return { id: p.id, big: p.big, thumb: p.thumb, t: p.t, up: p.up, name: p.name }; }) })); } catch (e) {} }
+function saveCache() { try { store(CACHE, JSON.stringify({ p: photos.map(function (p) { return { id: p.id, big: p.tmp ? '' : p.big, thumb: p.tmp ? '' : p.thumb, t: p.t, up: p.up, name: p.name }; }) })); } catch (e) {} }
 var loading = false;
 function refresh() {
 if (loading) return; loading = true; $('busy').hidden = false;
@@ -185,7 +185,17 @@ if (page > 400) return finish();
 next();
 }).catch(function (e) { loading = false; $('busy').hidden = true; if (!/signed out/.test(e.message)) toast('Couldn\u2019t load photos'); });
 })();
-function finish() { merge(fresh, true); loading = false; $('busy').hidden = true; saveCache(); People.kick(); }
+function finish() { merge(fresh, true); loading = false; $('busy').hidden = true; saveCache(); fillMissing(); People.kick(); }
+}
+function fillMissing() {
+var miss = photos.filter(function (p) { return !p.big && !p.thumb; }).slice(0, 600), i = 0;
+(function next() {
+var batch = miss.slice(i, i + 40); i += 40; if (!batch.length) return;
+feb('console/file_download?fids=' + encodeURIComponent(JSON.stringify(batch.map(function (p) { return +p.id; }))) + '&share=').then(function (j) {
+(j.data || []).forEach(function (d) { var p = byId[d.fid]; if (p && d.download_url) { p.big = p.thumb = d.download_url; p.tmp = 1; } });
+Grid.reset(); next();
+}).catch(function () {});
+})();
 }
 function merge(list, complete) {
 var seen = {};
