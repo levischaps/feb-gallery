@@ -596,11 +596,16 @@ if (sp.end() !== fullMd5) throw new Error('FEB\u2019s copy doesn\u2019t match');
 });
 });
 }
+function prep(file) {
+file._prep = Promise.all([md5(file), takenAt(file), thumbs(file), file.slice(0, 64).arrayBuffer(), file.size > BIG ? sampledHash(file) : null]);
+file._prep.catch(function () { file._prep = null; });
+return file._prep;
+}
 function one(file, rec, prog) {
 var P, hash, full, when, th, big = file.size > BIG, t0 = Date.now(), t1, t2;
 return ensureFolder().then(function (p) {
 P = p;
-return Promise.all([md5(file, function (f) { prog(0.15 * f); }), takenAt(file), thumbs(file), file.slice(0, 64).arrayBuffer(), big ? sampledHash(file) : null]);
+return file._prep || prep(file);
 }).then(function (r) {
 t1 = Date.now(); full = r[0]; hash = big ? r[4] : full; when = r[1] || file.lastModified || Date.now(); th = r[2] || {}; rec.kind = kindOf(r[3]); rec.taken = when;
 if (th.dur) { rec.dur = th.dur; delete th.dur; }
@@ -618,7 +623,7 @@ return feb('console/file_upload_chunk2?chunk=' + ch, { method: 'POST', body: for
 }).then(function (r2) {
 if (!r2.api_chunk) throw new Error(r2.msg || 'upload refused');
 return fetchT(r2.api_chunk, { method: 'POST', body: form({ data: r2.api_data, appid: 27, file: part }) }, 120000).then(function (x) { return x.json(); }).then(function (r3) {
-sent++; prog(0.15 + 0.75 * sent / Math.max(1, total));
+sent++; prog(0.1 + 0.8 * sent / Math.max(1, total));
 if (r3.code === 1 && r3.msg === 'file success') {
 var o = { file_data: r2.file_data, oss_fid: r3.data.oss_fid, path: '', last_time: when }; for (var k in th) o[k] = th[k];
 return feb('console/file_add?parent_id=' + P + '&from_uid=&fid=', { method: 'POST', body: form(o) }).then(function (r4) { if (r4.msg !== 'file add success') throw new Error(r4.msg || 'upload failed'); fid = r4.data && r4.data.fid; });
@@ -648,7 +653,7 @@ if (!id) throw new Error('can\u2019t find it in FEB to check it'); return id;
 var batches = []; try { batches = JSON.parse(store('gal_batches') || '[]'); } catch (e) {}
 function saveBatches() { store('gal_batches', JSON.stringify(batches.slice(-60))); }
 var cur = null;
-var running = 0, PAR = 2, parts = [];
+var running = 0, PAR = 1, parts = [];
 function showProg() {
 var sum = 0; parts.forEach(function (x) { sum += x; });
 $('upfill').style.width = (100 * Math.min(1, (done + sum) / Math.max(1, total))) + '%';
@@ -666,6 +671,7 @@ running++; $('upbar').hidden = false; $('uptext').hidden = false;
 var rec = { name: f.name, size: f.size, type: f.type }, slot = parts.length; parts.push(0);
 cur.items.push(rec); saveBatches();
 var prog = function (x) { parts[slot] = x; showProg(); };
+if (queue[0] && !queue[0]._prep) prep(queue[0]);
 prog(0);
 var again = function (e) { if (/match|different/.test(e.message)) throw e; return new Promise(function (r) { setTimeout(r, 3000); }).then(function () { return one(f, rec, prog); }); };
 one(f, rec, prog).catch(again).catch(again)
