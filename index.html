@@ -145,7 +145,13 @@ opts = Object.assign({}, opts || {}); if (ac) opts.signal = ac.signal;
 return Promise.race([fetch(url, opts), new Promise(function (_, rej) { t = setTimeout(function () { if (ac) ac.abort(); rej(new Error('timed out')); }, ms || 45000); })])
 .then(function (r) { clearTimeout(t); return r; }, function (e) { clearTimeout(t); throw e; });
 }
+var febChain = Promise.resolve();
 function feb(path, opts) {
+var p = febChain.then(function () { return feb1(path, opts); });
+febChain = p.catch(function () {});
+return p;
+}
+function feb1(path, opts) {
 opts = opts || {};
 var h = { 'X-Feb-Token': token, 'X-Requested-With': 'XMLHttpRequest' };
 return fetchT(RELAY + '/feb/' + path, { method: opts.method || 'GET', headers: h, body: opts.body }, opts.ms || 45000).then(function (r) {
