@@ -621,7 +621,9 @@ if (!(r3.code === 1 && r3.msg === 'chunk success')) throw new Error(r3.msg || 'u
 });
 });
 }
-return chunks.reduce(function (pr, ch) { return pr.then(function () { return chunk(ch); }); }, Promise.resolve()).then(function () { if (!fid) throw new Error('upload didn\u2019t finish'); return fid; });
+var q = chunks.slice();
+function lane() { var ch = q.shift(); if (ch === undefined) return Promise.resolve(); return chunk(ch).then(lane); }
+return Promise.all([lane(), lane(), lane()]).then(function () { if (!fid) throw new Error('upload didn\u2019t finish'); return fid; });
 }).then(function (fid) {
 if (!fid) return findFid(file.name, file.size);
 return fid;
@@ -640,7 +642,7 @@ if (!id) throw new Error('can\u2019t find it in FEB to check it'); return id;
 var batches = []; try { batches = JSON.parse(store('gal_batches') || '[]'); } catch (e) {}
 function saveBatches() { store('gal_batches', JSON.stringify(batches.slice(-60))); }
 var cur = null;
-var running = 0, PAR = 3, parts = [];
+var running = 0, PAR = 4, parts = [];
 function showProg() {
 var sum = 0; parts.forEach(function (x) { sum += x; });
 $('upfill').style.width = (100 * Math.min(1, (done + sum) / Math.max(1, total))) + '%';
