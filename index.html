@@ -139,10 +139,16 @@ var GAP = 2;
 var $ = function (id) { return document.getElementById(id); };
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; } }
 var token = store('gal_token') || '';
+function fetchT(url, opts, ms) {
+var ac = window.AbortController ? new AbortController() : null, t;
+opts = Object.assign({}, opts || {}); if (ac) opts.signal = ac.signal;
+return Promise.race([fetch(url, opts), new Promise(function (_, rej) { t = setTimeout(function () { if (ac) ac.abort(); rej(new Error('timed out')); }, ms || 45000); })])
+.then(function (r) { clearTimeout(t); return r; }, function (e) { clearTimeout(t); throw e; });
+}
 function feb(path, opts) {
 opts = opts || {};
 var h = { 'X-Feb-Token': token, 'X-Requested-With': 'XMLHttpRequest' };
-return fetch(RELAY + '/feb/' + path, { method: opts.method || 'GET', headers: h, body: opts.body }).then(function (r) {
+return fetchT(RELAY + '/feb/' + path, { method: opts.method || 'GET', headers: h, body: opts.body }, opts.ms || 45000).then(function (r) {
 return r.text().then(function (t) {
 var j = null; try { j = JSON.parse(t); } catch (e) {}
 if ((j && j.code === -1 && /login/i.test(j.msg || '')) || (!j && /<form[^>]+login|name="password"/i.test(t))) { signOut(); throw new Error('signed out'); }
@@ -580,7 +586,7 @@ function verify(fid, file, fullMd5, onProg) {
 return feb('console/file_download?fids=' + encodeURIComponent(JSON.stringify([+fid])) + '&share=').then(function (j) {
 var d = j.data && j.data[0]; if (!d || !d.download_url) throw new Error('FEB didn\u2019t give the file back');
 if (+d.file_size && +d.file_size !== file.size) throw new Error('size is different in FEB');
-return fetch(d.download_url).then(function (r) {
+return fetchT(d.download_url, {}, 30000).then(function (r) {
 if (!r.ok) throw new Error('download ' + r.status);
 var rd = r.body.getReader(), sp = new SparkMD5.ArrayBuffer(), n = 0;
 return (function pull() { return rd.read().then(function (x) { if (x.done) return; sp.append(x.value.buffer.slice(x.value.byteOffset, x.value.byteOffset + x.value.byteLength)); n += x.value.byteLength; if (onProg) onProg(Math.min(1, n / file.size)); return pull(); }); })().then(function () {
@@ -611,7 +617,7 @@ return (big ? sampledHash(part) : part.arrayBuffer().then(md5buf)).then(function
 return feb('console/file_upload_chunk2?chunk=' + ch, { method: 'POST', body: form({ chunk_data: d.chunk_data, file_name: file.name, file_size: file.size, file_hash: hash, chunk_hash: ch5, chunk_size2: part.size }) });
 }).then(function (r2) {
 if (!r2.api_chunk) throw new Error(r2.msg || 'upload refused');
-return fetch(r2.api_chunk, { method: 'POST', body: form({ data: r2.api_data, appid: 27, file: part }) }).then(function (x) { return x.json(); }).then(function (r3) {
+return fetchT(r2.api_chunk, { method: 'POST', body: form({ data: r2.api_data, appid: 27, file: part }) }, 120000).then(function (x) { return x.json(); }).then(function (r3) {
 sent++; prog(0.15 + 0.75 * sent / Math.max(1, total));
 if (r3.code === 1 && r3.msg === 'file success') {
 var o = { file_data: r2.file_data, oss_fid: r3.data.oss_fid, path: '', last_time: when }; for (var k in th) o[k] = th[k];
@@ -661,7 +667,8 @@ var rec = { name: f.name, size: f.size, type: f.type }, slot = parts.length; par
 cur.items.push(rec); saveBatches();
 var prog = function (x) { parts[slot] = x; showProg(); };
 prog(0);
-one(f, rec, prog).catch(function (e) { if (/match|different/.test(e.message)) throw e; return new Promise(function (r) { setTimeout(r, 3000); }).then(function () { return one(f, rec, prog); }); })
+var again = function (e) { if (/match|different/.test(e.message)) throw e; return new Promise(function (r) { setTimeout(r, 3000); }).then(function () { return one(f, rec, prog); }); };
+one(f, rec, prog).catch(again).catch(again)
 .then(function () { delete rec.err; }, function (e) { rec.err = e.message || 'failed'; })
 .then(function () { parts[slot] = 0; done++; running--; saveBatches(); showProg(); pump(); });
 }
